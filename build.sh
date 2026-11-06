@@ -1,41 +1,57 @@
 #!/bin/bash
+# Builds dist/luma-tv.apk with the Android SDK's own tools (aapt2, javac, d8, zipalign, apksigner); no Gradle.
+#
+# Finds the SDK in $ANDROID_SDK_ROOT, $ANDROID_HOME or the usual install folders, and the JDK (17 or newer) in $LUMA_JDK,
+# $JAVA_HOME or on the PATH. Uses the newest build-tools and platform the SDK has.
+#
+# Signing: a local key in .signing/ is made on the first build. To sign with another key, for example a release key:
+#   LUMA_KEYSTORE=path/to/key.jks LUMA_KEY_ALIAS=alias LUMA_KEY_PASS=password ./build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
-SDK="${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}"
-JDK="${LUMA_JDK:-/opt/homebrew/opt/openjdk@17}"
-BT="$SDK/build-tools/36.0.0"
-ANDROID_JAR="$SDK/platforms/android-34/android.jar"
+
+die() { echo "build: $*" >&2; exit 1; }
+
+SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [ -z "$SDK" ]; then
+    for candidate in "$HOME/Android/Sdk" "$HOME/Library/Android/sdk" /opt/homebrew/share/android-commandlinetools /usr/lib/android-sdk; do
+        [ -d "$candidate/build-tools" ] && { SDK="$candidate"; break; }
+    done
+fi
+[ -n "$SDK" ] && [ -d "$SDK/build-tools" ] || die "Android SDK not found. Set ANDROID_SDK_ROOT to it."
+BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -n 1)"
+PLATFORM="$(ls "$SDK/platforms" 2>/dev/null | grep '^android-[0-9]*$' | sort -V | tail -n 1)"
+[ -n "$PLATFORM" ] || die "no platform in $SDK/platforms. Install one with: sdkmanager 'platforms;android-34'"
+ANDROID_JAR="$SDK/platforms/$PLATFORM/android.jar"
+
+JDK="${LUMA_JDK:-${JAVA_HOME:-}}"
+if [ -z "$JDK" ] && command -v javac >/dev/null; then JDK="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"; fi
+[ -z "$JDK" ] && [ -d /opt/homebrew/opt/openjdk@17 ] && JDK=/opt/homebrew/opt/openjdk@17
+[ -n "$JDK" ] && [ -x "$JDK/bin/javac" ] || die "JDK not found. Set LUMA_JDK or JAVA_HOME to a JDK 17 or newer."
 export JAVA_HOME="$JDK"
 export PATH="$JDK/bin:$PATH"
+
+# Always from clean: classes of deleted sources must not end up in the APK.
+rm -rf build
 mkdir -p build/classes build/dex dist
-rm -rf build/resources.zip build/resources.apk build/unsigned.apk build/overlay build/overlay.zip
-# The Home greeting: LUMA_GREETING, else the first line of .local/greeting.txt, else "Hello".
-GREETING="${LUMA_GREETING:-$(head -n 1 .local/greeting.txt 2>/dev/null || true)}"
-GREETING="${GREETING:-Hello}"
-mkdir -p build/overlay/values
-python3 - "$GREETING" > build/overlay/values/greeting.xml <<'PY'
-import sys, html
-text = html.escape(sys.argv[1], quote=False)
-for raw, escaped in (("\\", "\\\\"), ("'", "\\'"), ('"', '\\"'), ("@", "\\@"), ("?", "\\?")):
-    text = text.replace(raw, escaped)
-print('<resources><string name="greeting">' + text + '</string></resources>')
-PY
+
 "$BT/aapt2" compile --dir res -o build/resources.zip
-"$BT/aapt2" compile --dir build/overlay -o build/overlay.zip
-"$BT/aapt2" link -o build/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java build/generated --auto-add-overlay build/resources.zip -R build/overlay.zip
+"$BT/aapt2" link -o build/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java build/generated build/resources.zip
 find src build/generated -name '*.java' > build/sources.txt
-javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR" -d build/classes @build/sources.txt
+javac -encoding UTF-8 --release 8 -Xlint:-options -nowarn -classpath "$ANDROID_JAR" -d build/classes @build/sources.txt
 find build/classes -name '*.class' > build/classes.txt
-"$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output build/dex @build/classes.txt
+"$BT/d8" --release --lib "$ANDROID_JAR" --min-api 28 --output build/dex @build/classes.txt
 cp build/resources.apk build/unsigned.apk
 (cd build/dex && zip -q -u ../unsigned.apk classes.dex)
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
-# LUMA_KEYSTORE picks another signing key, for example a release key: LUMA_KEYSTORE=.signing/release.keystore
+
 KEYSTORE="${LUMA_KEYSTORE:-.signing/local.keystore}"
-if [ ! -f .signing/local.keystore ] && [ "$KEYSTORE" = .signing/local.keystore ]; then
+ALIAS="${LUMA_KEY_ALIAS:-luma-local}"
+PASS="${LUMA_KEY_PASS:-android}"
+if [ "$KEYSTORE" = .signing/local.keystore ] && [ ! -f "$KEYSTORE" ]; then
     mkdir -p .signing
-    keytool -genkeypair -keystore .signing/local.keystore -storepass android -keypass android -alias luma-local -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Luma TV, O=Local build'
+    keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android -alias luma-local -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Luma TV, O=Local build'
 fi
-"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --ks-key-alias luma-local --out dist/luma-tv.apk build/aligned.apk
+[ -f "$KEYSTORE" ] || die "signing key $KEYSTORE not found."
+LUMA_KEY_PASS="$PASS" "$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass env:LUMA_KEY_PASS --ks-key-alias "$ALIAS" --out dist/luma-tv.apk build/aligned.apk
 "$BT/apksigner" verify dist/luma-tv.apk
 ls -lh dist/luma-tv.apk

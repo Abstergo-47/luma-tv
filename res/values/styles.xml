@@ -7,8 +7,16 @@
         <item name="android:windowBackground">#080C14</item>
         <item name="android:colorAccent">#FFFFFF</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowAnimationStyle">@android:style/Animation.Activity</item>
+        <item name="android:windowAnimationStyle">@style/LumaWindow</item>
         <!-- Luma draws its own focus; the platform's grey highlight showed under cards on some devices. -->
         <item name="android:defaultFocusHighlightEnabled">false</item>
+    </style>
+    <!-- Coming back to Luma plays no system animation: the card shrinking into its tile is the animation. -->
+    <style name="LumaWindow" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:taskOpenEnterAnimation">@null</item>
+        <item name="android:taskCloseEnterAnimation">@null</item>
+        <item name="android:taskToFrontEnterAnimation">@null</item>
     </style>
 </resources>

@@ -39,7 +39,7 @@ final class Places {
         return p!=null?p:zone(context);
     }
     static Place pinned(SharedPreferences prefs){return Place.parse(prefs.getString("place_pinned",""));}
-    static void pin(SharedPreferences prefs,Place place){prefs.edit().putString("place_pinned",place==null?"":place.json()).remove("weather_at").apply();}
+    static void pin(SharedPreferences prefs,Place place){prefs.edit().putString("place_pinned",place==null?"":place.json()).remove("wx_at").apply();}
     static Place zone(Context context){double[] p=Daylight.place(context);return p==null?null:new Place(Daylight.city(),"","",p[0],p[1]);}
     /** The automatic place is looked up again after 12 hours, or at once when the TV's time zone changes; after a
      *  failed lookup (offline), not for half an hour. */
@@ -49,7 +49,7 @@ final class Places {
             &&(now-prefs.getLong("place_auto_at",0)>STALE||!TimeZone.getDefault().getID().equals(prefs.getString("place_auto_zone","")));
     }
 
-    /** Refreshes the automatic place when it is due. Blocks: call it on WidgetBoard.IO. A failed lookup keeps the
+    /** Refreshes the automatic place when it is due. Blocks: call it on Io.POOL. A failed lookup keeps the
      *  last place. */
     static void locate(SharedPreferences prefs){
         if(!due(prefs))return;
@@ -73,7 +73,7 @@ final class Places {
         return (!z.getID().equals("GMT")||zone.equals("GMT"))&&z.getOffset(now)==TimeZone.getDefault().getOffset(now);
     }
 
-    /** Cities matching a name, most populous first. Blocks: call it on WidgetBoard.IO. */
+    /** Cities matching a name, most populous first. Blocks: call it on Io.POOL. */
     static ArrayList<Place> search(String query) throws IOException,JSONException {
         ArrayList<Place> out=new ArrayList<>();final String typed=plain(query);
         for(String language:languages(query)){

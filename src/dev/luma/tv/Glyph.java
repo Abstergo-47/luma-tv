@@ -4,8 +4,8 @@ import android.content.Context;
 import android.graphics.*;
 import android.view.View;
 
-/** Vector glyphs for the Home widgets, drawn on a 24-unit grid in the style of SceneIcon: weather, transport,
- *  connectivity and settings. Drawn once per state change; no bitmaps. */
+/** Vector glyphs on a 24-unit grid in a thin rounded line style: the weather beside the clock, and the inputs menu's
+ *  ports and the devices on them. Drawn once per state change; no bitmaps. */
 final class Glyph extends View {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path=new Path(),cloud=new Path();
@@ -27,12 +27,6 @@ final class Glyph extends View {
         if(code>=95)return "storm";
         return "rain";
     }
-    static String weatherName(int code){
-        if(code==0)return "Clear";if(code==1)return "Mostly clear";if(code==2)return "Partly cloudy";if(code==3)return "Cloudy";
-        if(code==45||code==48)return "Fog";if(code>=51&&code<=57)return "Drizzle";if(code>=61&&code<=65)return "Rain";if(code==66||code==67)return "Freezing rain";
-        if(code>=71&&code<=77)return "Snow";if(code>=80&&code<=82)return "Showers";if(code==85||code==86)return "Snow showers";if(code>=95)return "Thunderstorm";
-        return "—";
-    }
 
     /** A cloud outline: two puffs over a rounded base, centred at (x, y), k = scale of the 24-unit grid. */
     private void cloudPath(float x,float y,float u){
@@ -48,9 +42,6 @@ final class Glyph extends View {
     private void moon(Canvas c,float x,float y,float u,float k){
         path.reset();path.addCircle(x-0.5f*u*k,y+0.5f*u*k,8*u*k,Path.Direction.CW);
         Path cut=new Path();cut.addCircle(x+4.2f*u*k,y-3.6f*u*k,6.6f*u*k,Path.Direction.CW);path.op(cut,Path.Op.DIFFERENCE);c.drawPath(path,paint);
-    }
-    private void triangle(Canvas c,float x,float y,float h,boolean right){
-        path.reset();float d=right?1:-1;path.moveTo(x-d*h*.45f,y-h*.55f);path.lineTo(x+d*h*.55f,y);path.lineTo(x-d*h*.45f,y+h*.55f);path.close();c.drawPath(path,paint);
     }
 
     @Override protected void onDraw(Canvas c){
@@ -76,42 +67,9 @@ final class Glyph extends View {
                     else if(kind.equals("drizzle"))c.drawLine(x,cy+5.4f*u,x-0.8f*u,cy+7.4f*u,paint);
                     else c.drawLine(x+1*u,cy+4.6f*u,x-1.6f*u,cy+10*u,paint);}
                 break;}
-            case "wifi":case "offline":
-                for(int i=1;i<=3;i++){float rad=i*3.4f*u;r.set(cx-rad,cy+5*u-rad,cx+rad,cy+5*u+rad);c.drawArc(r,-135,90,false,paint);}
-                paint.setStyle(Paint.Style.FILL);c.drawCircle(cx,cy+5*u,1.5f*u,paint);paint.setStyle(Paint.Style.STROKE);
-                if(kind.equals("offline"))c.drawLine(cx-8*u,cy-7*u,cx+8*u,cy+9*u,paint);break;
-            case "ethernet":
-                r.set(cx-6*u,cy-6*u,cx+6*u,cy+4*u);c.drawRoundRect(r,1.6f*u,1.6f*u,paint);
-                c.drawLine(cx-2.5f*u,cy+4*u,cx-2.5f*u,cy+8*u,paint);c.drawLine(cx+2.5f*u,cy+4*u,cx+2.5f*u,cy+8*u,paint);
-                c.drawLine(cx-3*u,cy-6*u,cx-3*u,cy-3*u,paint);c.drawLine(cx,cy-6*u,cx,cy-3*u,paint);c.drawLine(cx+3*u,cy-6*u,cx+3*u,cy-3*u,paint);break;
             case "tv":
                 r.set(cx-10*u,cy-7*u,cx+10*u,cy+5.5f*u);c.drawRoundRect(r,2.2f*u,2.2f*u,paint);
                 c.drawLine(cx-4.5f*u,cy+9*u,cx+4.5f*u,cy+9*u,paint);break;
-            case "remote":
-                r.set(cx-4.2f*u,cy-10*u,cx+4.2f*u,cy+10*u);c.drawRoundRect(r,3.2f*u,3.2f*u,paint);
-                c.drawCircle(cx,cy-4.6f*u,2.2f*u,paint);
-                paint.setStyle(Paint.Style.FILL);c.drawCircle(cx,cy+1.8f*u,1.1f*u,paint);c.drawCircle(cx,cy+5.6f*u,1.1f*u,paint);break;
-            case "gear":
-                c.drawCircle(cx,cy,3*u,paint);c.drawCircle(cx,cy,7*u,paint);
-                paint.setStrokeWidth(2.6f*u);paint.setStrokeCap(Paint.Cap.BUTT);
-                for(int i=0;i<8;i++){double a=i*Math.PI/4+Math.PI/8;float dx=(float)Math.cos(a),dy=(float)Math.sin(a);c.drawLine(cx+dx*7*u,cy+dy*7*u,cx+dx*9.6f*u,cy+dy*9.6f*u,paint);}
-                paint.setStrokeCap(Paint.Cap.ROUND);break;
-            case "home":
-                path.moveTo(cx-9*u,cy-0.5f*u);path.lineTo(cx,cy-8.5f*u);path.lineTo(cx+9*u,cy-0.5f*u);
-                path.moveTo(cx-6.5f*u,cy-2.5f*u);path.lineTo(cx-6.5f*u,cy+8*u);path.lineTo(cx+6.5f*u,cy+8*u);path.lineTo(cx+6.5f*u,cy-2.5f*u);
-                c.drawPath(path,paint);break;
-            case "note":
-                c.drawLine(cx-3*u,cy+6*u,cx-3*u,cy-8*u,paint);c.drawLine(cx+7*u,cy+3.5f*u,cx+7*u,cy-10*u,paint);
-                paint.setStrokeWidth(2.4f*u);c.drawLine(cx-3*u,cy-8*u,cx+7*u,cy-10.4f*u,paint);
-                paint.setStyle(Paint.Style.FILL);c.drawCircle(cx-5.6f*u,cy+6.4f*u,3*u,paint);c.drawCircle(cx+4.4f*u,cy+3.9f*u,3*u,paint);break;
-            case "pin":
-                paint.setStyle(Paint.Style.FILL);path.moveTo(cx+8*u,cy-8*u);path.lineTo(cx+2*u,cy+9*u);path.lineTo(cx-0.6f*u,cy+0.6f*u);path.lineTo(cx-9*u,cy-2*u);path.close();c.drawPath(path,paint);break;
-            case "play":paint.setStyle(Paint.Style.FILL);triangle(c,cx+1*u,cy,17*u,true);break;
-            case "pause":paint.setStyle(Paint.Style.FILL);r.set(cx-6.5f*u,cy-8*u,cx-2.2f*u,cy+8*u);c.drawRoundRect(r,1.2f*u,1.2f*u,paint);r.set(cx+2.2f*u,cy-8*u,cx+6.5f*u,cy+8*u);c.drawRoundRect(r,1.2f*u,1.2f*u,paint);break;
-            case "next":case "previous":{
-                paint.setStyle(Paint.Style.FILL);boolean next=kind.equals("next");float d=next?1:-1;
-                triangle(c,cx-d*3.6f*u,cy,12*u,next);triangle(c,cx+d*3.4f*u,cy,12*u,next);
-                r.set(cx+d*8.4f*u-1.1f*u,cy-6.6f*u,cx+d*8.4f*u+1.1f*u,cy+6.6f*u);c.drawRoundRect(r,u,u,paint);break;}
             case "hdmi":
                 path.moveTo(cx-10*u,cy-4.5f*u);path.lineTo(cx+10*u,cy-4.5f*u);path.lineTo(cx+10*u,cy+0.5f*u);path.lineTo(cx+6.5f*u,cy+4.5f*u);
                 path.lineTo(cx-6.5f*u,cy+4.5f*u);path.lineTo(cx-10*u,cy+0.5f*u);path.close();c.drawPath(path,paint);
@@ -141,9 +99,6 @@ final class Glyph extends View {
             case "disc":
                 c.drawCircle(cx,cy,9*u,paint);c.drawCircle(cx,cy,2.4f*u,paint);
                 r.set(cx-5.8f*u,cy-5.8f*u,cx+5.8f*u,cy+5.8f*u);c.drawArc(r,200,60,false,paint);break;
-            case "lock":
-                r.set(cx-6.5f*u,cy-1.5f*u,cx+6.5f*u,cy+8.5f*u);c.drawRoundRect(r,2*u,2*u,paint);
-                r.set(cx-4*u,cy-9*u,cx+4*u,cy+1*u);c.drawArc(r,180,180,false,paint);c.drawLine(cx-4*u,cy-5*u,cx-4*u,cy-1.5f*u,paint);c.drawLine(cx+4*u,cy-5*u,cx+4*u,cy-1.5f*u,paint);break;
             default:sun(c,cx,cy,u,1);
         }
     }
