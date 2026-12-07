@@ -358,7 +358,7 @@ public final class MainActivity extends Activity {
                 loading=false;
                 boolean changed = !loaded || found.size()!=apps.size();
                 if (!changed) for (int i=0;i<found.size();i++) if (!found.get(i).pkg.equals(apps.get(i).pkg)) { changed=true; break; }
-                if (changed) { apps.clear(); apps.addAll(found); HashMap<String,App> index=new HashMap<>(); for(App a:found) index.put(a.pkg,a); appIndex=index; loaded=true; showPage(page, true); }
+                if (changed) { apps.clear(); apps.addAll(found); sharing=null; HashMap<String,App> index=new HashMap<>(); for(App a:found) index.put(a.pkg,a); appIndex=index; loaded=true; showPage(page, true); }
             });
         });
     }
@@ -794,12 +794,11 @@ public final class MainActivity extends Activity {
     }
     /** A centred glass menu. pick receives the chosen index. */
     void menu(String title,String[] items,int checked,java.util.function.IntConsumer pick){
-        final float W=360,PAD=18,HEAD=62,ROW=44,GAP=6;final int n=Math.min(items.length,7);final float listH=n*(ROW+GAP)-GAP;
+        final float W=360,PAD=18,HEAD=62,ROW=44,GAP=6;final float listH=listHeight(items.length,7,ROW,GAP);
         FrameLayout card=settingsOverlay(W,HEAD+listH+PAD);
         dialogTitle(card,title,W);
-        ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);sv.setClipToPadding(false);sv.setClipChildren(false);sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setClipChildren(false);sv.addView(list);
-        card.addView(sv,pos(W-PAD*2,listH,PAD,HEAD));
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setClipChildren(false);
+        dialogList(card,list,W,PAD,HEAD,listH);
         View first=null;
         for(int i=0;i<items.length;i++){
             final int index=i;
@@ -838,18 +837,61 @@ public final class MainActivity extends Activity {
         Collections.sort(out,(x,y)->x.disabled!=y.disabled?(x.disabled?1:-1):x.pkg.equals(getPackageName())?-1:y.pkg.equals(getPackageName())?1:x.label.compareToIgnoreCase(y.label));
         return out;
     }
+    /** The height of a dialog list of count rows: all of them up to max, and beyond that max - 1 rows and half of the next, so
+     *  that a list that goes on shows it does, and the fade at its edge falls on a half row, never on a whole one. */
+    static float listHeight(int count,int max,float row,float gap){return count<=max?Math.max(1,count)*(row+gap)-gap:(max-.5f)*(row+gap);}
+    /** The scrolling list of a dialog. Rows that scroll past its top or bottom are cut off there, not drawn over the title or
+     *  outside the card; a margin at each side holds a focused row's growth and shadow, which the cut would otherwise trim.
+     *  Moving focus scrolls only as far as needed to show the row with a strip of the next one beside it, as a sign that the
+     *  list goes on. A narrow fade in the card's colour softens that strip, and is as strong as the scroll has gone from the
+     *  end of the list, so it needs no animation of its own. */
+    void dialogList(FrameLayout card,final LinearLayout rows,float width,float pad,float top,float height){
+        final float MX=14,PEEK=24,FADE=12;
+        ScrollView sv=new ScrollView(this){
+            // The stock scroll puts the focused row flush with the edge, with nothing to show what lies beyond it.
+            @Override protected int computeScrollDeltaToGetChildRectOnScreen(Rect rect){return 0;}
+            @Override public void requestChildFocus(View child,View focused){
+                super.requestChildFocus(child,focused);
+                View row=focused;while(row!=null&&row.getParent()!=rows)row=row.getParent() instanceof View?(View)row.getParent():null;
+                int view=getHeight();
+                if(row==null||view<=0)return; // not laid out yet: the list starts at the top
+                int peek=px(PEEK),y=getScrollY(),to=y;
+                if(row.getTop()-peek<y)to=row.getTop()-peek;else if(row.getBottom()+peek>y+view)to=row.getBottom()+peek-view;
+                to=Math.max(0,Math.min(Math.max(0,rows.getHeight()-view),to));
+                if(to==y)return;
+                if(motion())smoothScrollTo(0,to);else scrollTo(0,to);
+            }
+        };
+        sv.setVerticalScrollBarEnabled(false);sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // The list's own children must not be cut at its width: a focused row grows and casts its shadow past its edges.
+        sv.setClipChildren(false);sv.setClipToPadding(false);sv.setPadding(px(MX),0,px(MX),0);sv.addView(rows);
+        // A view is cut at its own edges only when its parent clips its children, and the card's own parent does not (the
+        // focus lift needs that), so the list sits in a plain frame that does.
+        FrameLayout frame=new FrameLayout(this);frame.setClipChildren(true);frame.addView(sv,new FrameLayout.LayoutParams(-1,-1));
+        final int bg=light?0xFFF2F2F7:0xFF1C1C1E,clear=bg&0x00FFFFFF,edge=px(FADE);
+        final View above=new View(this),below=new View(this);
+        above.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{bg,clear}));
+        below.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,new int[]{bg,clear}));
+        above.setAlpha(0);
+        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-1,edge);bp.gravity=Gravity.BOTTOM;
+        frame.addView(above,new FrameLayout.LayoutParams(-1,edge));frame.addView(below,bp);
+        final int[] end={0}; // how far the list can scroll, kept from its last layout
+        final java.util.function.IntConsumer fade=y->{above.setAlpha(Math.min(1f,y/(float)edge));below.setAlpha(Math.min(1f,Math.max(0,end[0]-y)/(float)edge));};
+        sv.setOnScrollChangeListener((v,x,y,ox,oy)->fade.accept(y));
+        sv.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{end[0]=Math.max(0,rows.getHeight()-v.getHeight());fade.accept(v.getScrollY());});
+        card.addView(frame,pos(width-pad*2+MX*2,height,pad-MX,top));
+    }
     String launcherLabel(){for(Launcher l:launchers())if(l.current)return l.label;return "None";}
     /** Settings → Default launcher: every launcher on the TV. The one Home opens is ticked; a switched-off one is shown dimmed and
      *  cannot be chosen. Choosing Luma asks Android to make it the home app; choosing another opens Android's own Home app
      *  setting, since only Android can hand Home to another app. */
     void homeScreen(){
         final ArrayList<Launcher> list=launchers();
-        final float W=380,PAD=18,HEAD=62,ROW=44,GAP=6;final int n=Math.min(list.size(),7);final float listH=Math.max(1,n)*(ROW+GAP)-GAP;
+        final float W=380,PAD=18,HEAD=62,ROW=44,GAP=6;final float listH=listHeight(list.size(),7,ROW,GAP);
         FrameLayout card=settingsOverlay(W,HEAD+listH+PAD);
         dialogTitle(card,"Default launcher",W);
-        ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);sv.setClipToPadding(false);sv.setClipChildren(false);sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setClipChildren(false);sv.addView(rows);
-        card.addView(sv,pos(W-PAD*2,listH,PAD,HEAD));
+        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setClipChildren(false);
+        dialogList(card,rows,W,PAD,HEAD,listH);
         View first=null;
         for(int i=0;i<list.size();i++){
             final Launcher l=list.get(i);
@@ -965,16 +1007,15 @@ public final class MainActivity extends Activity {
         final ArrayList<App> list=new ArrayList<>();for(App a:apps)if(hidden.contains(a.pkg))list.add(a);
         final String sub=list.isEmpty()?"Hold OK on an app to hide it.":null; // the rows say "Unhide" themselves
         // Back closes it: there is no Done. With nothing hidden, the card holds the title and one centred line.
-        final float W=400,PAD=18,HEAD=62,ROW=44,GAP=6,EMPTY=64;final int shown=Math.min(list.size(),5);
-        float listH=shown==0?0:shown*(ROW+GAP)-GAP;
+        final float W=400,PAD=18,HEAD=62,ROW=44,GAP=6,EMPTY=64;final int shown=list.size();
+        float listH=shown==0?0:listHeight(shown,7,ROW,GAP); // as the other dialogs: seven rows, then a half row; Reset stays below the list
         FrameLayout card=settingsOverlay(W,list.isEmpty()?HEAD+EMPTY+PAD:HEAD+listH+GAP+ROW+PAD);
         dialogTitle(card,"Hidden apps",W);
         if(sub!=null){TextView t=text(sub,DIALOG_BODY_SIZE,ink(0x99),"sans-serif");t.setGravity(Gravity.CENTER);card.addView(t,pos(W-PAD*2,EMPTY,PAD,HEAD-8));}
         View first=null;float y=HEAD;
         if(shown>0){
-            ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);sv.setClipToPadding(false);sv.setClipChildren(false);sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setClipChildren(false);sv.addView(rows);
-            card.addView(sv,pos(W-PAD*2,listH,PAD,y));
+            LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setClipChildren(false);
+            dialogList(card,rows,W,PAD,y,listH);
             for(int i=0;i<list.size();i++){
                 final App app=list.get(i);
                 FrameLayout row=settingsRow(app.label,i,false,()->{
@@ -998,6 +1039,59 @@ public final class MainActivity extends Activity {
         overlayCancel=()->{ // Back: Settings is rebuilt only if the count it shows has changed; otherwise it is left alone
             boolean changed=!new HashSet<>(prefs.getStringSet("hidden",Collections.emptySet())).equals(hiddenAtOpen);hiddenAtOpen=null;
             if(changed)backToSettings(hiddenRow);};
+        final View focus=first;root.post(()->{if(focus!=null)focus.requestFocus();});
+    }
+    /** The installed apps that can share what you are watching (they may publish to the TV's listings), by name. */
+    ArrayList<App> sharingApps(){
+        if(sharing==null){ // one permission check per app, made once and again only when the installed apps are read anew
+            PackageManager pm=getPackageManager();ArrayList<App> out=new ArrayList<>();
+            for(App a:apps)if(ContinueWatching.shares(pm,a.pkg))out.add(a);
+            Collections.sort(out,(x,y)->x.label.compareToIgnoreCase(y.label));
+            sharing=out;
+        }
+        return sharing;
+    }
+    private ArrayList<App> sharing;
+    /** What Settings shows beside Watch sources: All, None, or how many of them are on. */
+    String sharedLabel(){
+        ArrayList<App> list=sharingApps();Set<String> off=prefs.getStringSet(ContinueWatching.OFF,Collections.emptySet());
+        int on=0;for(App a:list)if(!off.contains(a.pkg))on++;
+        return list.isEmpty()?"None":on==list.size()?"All":on==0?"None":on+" of "+list.size();
+    }
+    /** Settings → Watch sources: the apps that can share what you are watching, each ticked while Continue Watching
+     *  shows it. OK on one switches it on or off, at once; Back closes, and Settings is rebuilt only if the choice changed. */
+    Set<String> sharedAtOpen;
+    void sharedApps(){
+        final ArrayList<App> list=sharingApps();
+        final Set<String> off=new HashSet<>(prefs.getStringSet(ContinueWatching.OFF,Collections.emptySet()));
+        if(sharedAtOpen==null)sharedAtOpen=new HashSet<>(off);
+        final float W=400,PAD=18,HEAD=62,ROW=44,GAP=6,EMPTY=64;final float listH=list.isEmpty()?0:listHeight(list.size(),7,ROW,GAP);
+        FrameLayout card=settingsOverlay(W,list.isEmpty()?HEAD+EMPTY+PAD:HEAD+listH+PAD);
+        dialogTitle(card,"Watch sources",W);
+        View first=null;
+        if(list.isEmpty()){
+            TextView t=text("No app on this TV shares what you are watching.",DIALOG_BODY_SIZE,ink(0x99),"sans-serif");t.setGravity(Gravity.CENTER);card.addView(t,pos(W-PAD*2,EMPTY,PAD,HEAD-8));
+        }else{
+            LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setClipChildren(false);
+            dialogList(card,rows,W,PAD,HEAD,listH);
+            for(int i=0;i<list.size();i++){
+                final App app=list.get(i);
+                final TextView[] tick=new TextView[1];
+                FrameLayout row=settingsRow(app.label,i,false,true,()->{
+                    if(!off.remove(app.pkg))off.add(app.pkg);
+                    prefs.edit().putStringSet(ContinueWatching.OFF,new HashSet<>(off)).apply();
+                    tick[0].setAlpha(off.contains(app.pkg)?0:1);
+                });
+                tick[0]=(TextView)row.getChildAt(1); // settingsRow puts the tick after the name
+                tick[0].setAlpha(off.contains(app.pkg)?0:1);
+                row.setContentDescription(app.label);
+                LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,px(ROW));if(i<list.size()-1)rp.bottomMargin=px(GAP);rows.addView(row,rp);
+                if(first==null)first=row;
+            }
+        }
+        overlayCancel=()->{
+            boolean changed=!new HashSet<>(prefs.getStringSet(ContinueWatching.OFF,Collections.emptySet())).equals(sharedAtOpen);sharedAtOpen=null;
+            if(changed)backToSettings(sharedRow);};
         final View focus=first;root.post(()->{if(focus!=null)focus.requestFocus();});
     }
 
@@ -1026,7 +1120,11 @@ public final class MainActivity extends Activity {
         controls.add(option(list,"Wallpaper",this::wallpaperLabel,null,this::wallpaperPicker,()->preview(null)));
         controls.add(option(list,"Smooth motion",null,"motion",()->preview("motion",true),()->preview("motion")));
         caption(list,"Home",false);
-        controls.add(option(list,"Continue Watching",null,"cw",()->preview("cw",true),()->preview("cw")));
+        final View[] shared=new View[1];
+        controls.add(option(list,"Continue Watching",null,"cw",()->{fold(shared[0],prefs.getBoolean("cw",true),true);preview("cw",true);},()->preview("cw")));
+        sharedRow=controls.size();
+        shared[0]=option(list,"Watch sources",this::sharedLabel,null,this::sharedApps,()->preview("cw"));
+        controls.add(shared[0]);fold(shared[0],prefs.getBoolean("cw",true),false); // the apps row folds away with Continue Watching
         controls.add(option(list,"Clock",null,"clock",()->preview("clock",true),()->preview("clock")));
         final View[] where=new View[1];
         controls.add(option(list,"Weather",null,"weather",()->{showWeather();refreshWeather();fold(where[0],prefs.getBoolean("weather",true),true);preview("clock",true);},()->preview("clock")));
@@ -1045,7 +1143,7 @@ public final class MainActivity extends Activity {
         TextView c=text(label,HEADING_SIZE,ink(light?0xB3:0x99),"sans-serif-medium");c.setLetterSpacing(HEADING_TRACKING);c.setPadding(px(10),0,0,0);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,px(20));lp.topMargin=px(first?0:12);lp.bottomMargin=px(6);list.addView(c,lp);
     }
-    ScrollView settingsScroll;ValueAnimator settingsGlide;int locationRow,hiddenRow,launcherRow;
+    ScrollView settingsScroll;ValueAnimator settingsGlide;int locationRow,hiddenRow,launcherRow,sharedRow;
     /** Scrolls the settings list so the focused row, with room for its lift and shadow (and its group's caption
      *  above the first row of a group), clears the faded edges. */
     void reveal(View row){

@@ -16,20 +16,30 @@ import java.net.URL;
 import java.util.*;
 
 /** Continue Watching: what you were watching, from the channel an app keeps for it on Android TV (a channel named
- *  "Continue Watching" or "Resume", as Stremio and Nuvio publish). Watch Next, the system's own list, is not read. The five
- *  latest watches are shown; OK resumes one in its app. Reading channels needs the TV listings permission. Nothing leaves
- *  the TV except poster pictures loaded from the apps' own links. It sits under the favourites on Home with no card of its
- *  own: a heading, then the pictures, as on the Apple TV app. */
+ *  "Continue Watching" or "Resume", as Stremio and Nuvio publish) and from the system's Watch Next list, where apps such as
+ *  JioHotstar and Prime Video publish. Of Watch Next only the entries marked as continue (something started and not
+ *  finished, with a position to resume from, and not live) are read; next episodes, new releases, watchlist suggestions and
+ *  live channels are not. The five latest watches are shown; OK resumes one in its app. Reading channels needs the TV
+ *  listings permission. Nothing leaves the TV except poster pictures loaded from the apps' own links. It sits under the
+ *  favourites on Home with no card of its own: a heading, then the pictures, as on the Apple TV app. */
 final class ContinueWatching extends FrameLayout {
-    static final Uri CHANNELS=Uri.parse("content://android.media.tv/channel"),PREVIEW=Uri.parse("content://android.media.tv/preview_program");
+    static final Uri CHANNELS=Uri.parse("content://android.media.tv/channel"),PREVIEW=Uri.parse("content://android.media.tv/preview_program"),WATCH_NEXT=Uri.parse("content://android.media.tv/watch_next_program");
+    /** Begun and not finished; the other Watch Next types are the next episode, a new one and the user's watchlist. */
+    static final int TYPE_CONTINUE=android.media.tv.TvContract.WatchNextPrograms.WATCH_NEXT_TYPE_CONTINUE;
     static final String LISTINGS="android.permission.READ_TV_LISTINGS";
+    /** What an app needs to publish to the TV's listings (its channels and Watch Next), so what an app that can share what you
+     *  are watching holds, whether or not it has anything in progress now. */
+    static final String PUBLISH="com.android.providers.tv.permission.WRITE_EPG_DATA";
+    /** The preference holding the packages the user switched off in Settings (none: every app that shares is shown). */
+    static final String OFF="cwOff";
+    static boolean shares(PackageManager pm,String pkg){return pm.checkPermission(PUBLISH,pkg)==PackageManager.PERMISSION_GRANTED;}
     static final int SLOTS=5;
     /** The shelf is as wide as the row of six favourites above it (6 × 132 + 5 × 14.4 = 864), and its five cards fill it
      *  exactly, so both rows end at the same right edge. */
     static final float GAP_X=14,CARD_Y=34,WIDTH=6*MainActivity.TILE_W+5*MainActivity.TILE_GAP,CARD_W=(WIDTH-(SLOTS-1)*GAP_X)/SLOTS,HEIGHT=186;
     /** Posters already decoded, by link: Home rebuilds often (every return from an app), posters rarely change. */
     static final LinkedHashMap<String,Bitmap> posters=new LinkedHashMap<String,Bitmap>(16,.75f,true){@Override protected boolean removeEldestEntry(Map.Entry<String,Bitmap> e){return size()>12;}};
-    static final class Item{String key,title,line,detail,pkg,art;Intent intent;float progress=-1;boolean app,allow;long id;}
+    static final class Item{String key,title,line,detail,pkg,art;Intent intent;float progress=-1;boolean app,allow;long recent;}
 
     /** What Home gives the shelf: the launcher's sizes, sounds, hero line and apps. */
     interface Host{
@@ -76,21 +86,37 @@ final class ContinueWatching extends FrameLayout {
         v.animate().scaleX(.96f).scaleY(.96f).setDuration(70).setInterpolator(ease).withEndAction(()->v.animate().scaleX(1).scaleY(1).setDuration(300).setInterpolator(ease).start()).start();
     }
     void setActive(boolean value){active=value;}
+    /** Reads the list again off the main thread. Home asks on every return from an app, and on creation too: a request that
+     *  arrives while one is being read waits for it and reads once more, rather than running beside it. */
+    private boolean loading,again;   // main thread only
     void refresh(){
+        if(loading){again=true;return;}
+        loading=true;
         final Context app=getContext().getApplicationContext();
-        Io.POOL.execute(()->{ArrayList<Item> items=load(app);post(()->show(items));});
+        Io.POOL.execute(()->{
+            ArrayList<Item> items;try{items=load(app);}catch(RuntimeException e){items=null;}   // a failed read must not leave the shelf waiting for ever
+            final ArrayList<Item> got=items;
+            post(()->{loading=false;if(got!=null)show(got);if(again){again=false;refresh();}});
+        });
     }
 
     private ArrayList<Item> load(Context context){
-        ArrayList<Item> items=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+        ArrayList<Item> items=new ArrayList<>();
         boolean listings=context.checkSelfPermission(LISTINGS)==PackageManager.PERMISSION_GRANTED;
         boolean exists=true;try{context.getPackageManager().getPermissionInfo(LISTINGS,0);}catch(PackageManager.NameNotFoundException e){exists=false;}   // no TV provider (not a TV): no Watch Next to ask for
-        // Only what apps list in their own "Continue Watching" channel; Watch Next is not read.
-        if(listings)for(Item i:latest(continueChannels(context)))if(items.size()<SLOTS&&seen.add(i.pkg+"|"+i.title))items.add(i);
+        if(listings){
+            // What apps list in their own "Continue Watching" channel, then the in-progress entries of Watch Next. A title an
+            // app lists in both is kept once, before the five are chosen.
+            Set<String> off=host.prefs().getStringSet(OFF,Collections.emptySet());   // apps switched off in Settings
+            ArrayList<Item> all=continueChannels(context,off);all.addAll(watchNext(context,off));
+            HashSet<String> seen=new HashSet<>();ArrayList<Item> unique=new ArrayList<>();
+            for(Item i:all)if(seen.add(i.pkg+"|"+i.title))unique.add(i);
+            items.addAll(latest(unique));
+        }
         if(!listings&&exists){Item i=new Item();i.allow=true;i.key="allow";i.title="Continue watching";i.line="Allow access";i.detail="Allow Luma to read the Continue watching list that your apps share with Android TV.";items.add(i);}
         return items;
     }
-    /** The latest watches across apps: each app's items stay in the app's own order, the app whose channel changed last goes
+    /** The latest watches across apps: each app's items stay in the app's own order, the app whose list changed last goes
      *  first, and the apps take turns (first of each, then second of each) until SLOTS are filled. */
     private ArrayList<Item> latest(ArrayList<Item> all){
         LinkedHashMap<String,ArrayList<Item>> byApp=new LinkedHashMap<>();
@@ -101,37 +127,71 @@ final class ContinueWatching extends FrameLayout {
         for(int round=0;out.size()<SLOTS;round++){boolean any=false;for(ArrayList<Item> list:apps)if(round<list.size()&&out.size()<SLOTS){out.add(list.get(round));any=true;}if(!any)break;}
         return out;
     }
-    private static long newest(ArrayList<Item> list){long n=0;for(Item i:list)n=Math.max(n,i.id);return n;}
+    private static long newest(ArrayList<Item> list){long n=0;for(Item i:list)n=Math.max(n,i.recent);return n;}
+
+    /** A program as the TV provider holds it, before it becomes a card. */
+    static final class Row{long id,position,duration,recent;int weight;String pkg,title,episodeTitle,season,episode,art,intent;}
+    /** The columns channel programs and Watch Next programs share, in the order read() takes them. */
+    static final String[] PROGRAM={"_id","package_name","title","episode_title","season_display_number","episode_display_number","poster_art_uri","thumbnail_uri","intent_uri","last_playback_position_millis","duration_millis"};
+    static String[] columns(String... more){String[] all=Arrays.copyOf(PROGRAM,PROGRAM.length+more.length);System.arraycopy(more,0,all,PROGRAM.length,more.length);return all;}
+    /** The shared columns of the cursor's row. The picture is the wide thumbnail when there is one, else the poster. */
+    private static Row read(Cursor c,String pkg){
+        Row r=new Row();r.id=c.getLong(0);r.pkg=pkg;r.title=c.getString(2);r.episodeTitle=c.getString(3);r.season=c.getString(4);r.episode=c.getString(5);
+        r.art=c.getString(7)!=null?c.getString(7):c.getString(6);r.intent=c.getString(8);r.position=c.getLong(9);r.duration=c.getLong(10);return r;
+    }
+
     /** What apps list in a channel of their own named "Continue Watching" (or "Resume"): Android TV's preview channels, which
      *  some apps use instead of, or as well as, Watch Next. Channels the user has not added to the TV's own Home are read too.
      *  Within a channel the app's own order is kept, which is most recent first. */
-    private ArrayList<Item> continueChannels(Context context){
-        ArrayList<Item> out=new ArrayList<>();HashMap<Long,String> channels=new HashMap<>();
+    private ArrayList<Item> continueChannels(Context context,Set<String> off){
+        ArrayList<Item> none=new ArrayList<>();HashMap<Long,String> channels=new HashMap<>();
         try(Cursor c=context.getContentResolver().query(CHANNELS,new String[]{"_id","package_name","display_name"},null,null,null)){
             while(c!=null&&c.moveToNext()){
-                String name=c.getString(2),pkg=c.getString(1);if(name==null||pkg==null||host.app(pkg)==null)continue;
+                String name=c.getString(2),pkg=c.getString(1);if(name==null||pkg==null||host.app(pkg)==null||off.contains(pkg))continue;
                 String n=name.toLowerCase(Locale.ENGLISH);if(n.contains("continue")||n.contains("resume"))channels.put(c.getLong(0),pkg);
             }
-        }catch(RuntimeException e){return out;}
-        if(channels.isEmpty())return out;
-        String[] columns={"_id","channel_id","title","episode_title","season_display_number","episode_display_number","poster_art_uri","thumbnail_uri","intent_uri","last_playback_position_millis","duration_millis","browsable","weight"};
-        ArrayList<Object[]> rows=new ArrayList<>();
-        try(Cursor c=context.getContentResolver().query(PREVIEW,columns,null,null,null)){
+        }catch(RuntimeException e){return none;}
+        if(channels.isEmpty())return none;
+        ArrayList<Row> rows=new ArrayList<>();
+        try(Cursor c=context.getContentResolver().query(PREVIEW,columns("channel_id","browsable","weight"),null,null,null)){   // the provider allows no selection: rows are filtered here
             while(c!=null&&c.moveToNext()){
-                String pkg=channels.get(c.getLong(1));if(pkg==null||(!c.isNull(11)&&c.getInt(11)==0))continue;
-                rows.add(new Object[]{c.getLong(0),pkg,c.getString(2),c.getString(3),c.getString(4),c.getString(5),c.getString(7)!=null?c.getString(7):c.getString(6),c.getString(8),c.getLong(9),c.getLong(10),c.getInt(12)});
+                String pkg=channels.get(c.getLong(11));if(pkg==null||(!c.isNull(12)&&c.getInt(12)==0))continue;
+                Row r=read(c,pkg);r.weight=c.getInt(13);r.recent=r.id;rows.add(r);   // a channel has no time of its own: a later id is a later listing
             }
-        }catch(RuntimeException e){return out;}
-        Collections.sort(rows,(a,b)->{int w=Integer.compare((Integer)b[10],(Integer)a[10]);return w!=0?w:Long.compare((Long)a[0],(Long)b[0]);}); // heavier first, then the order the app listed them in
-        for(Object[] r:rows){
-            String pkg=(String)r[1];if(r[2]==null)continue;
-            Item i=new Item();i.pkg=pkg;i.id=(Long)r[0];i.key="ch:"+r[0];i.title=(String)r[2];i.art=(String)r[6];
-            try{if(r[7]!=null)i.intent=Intent.parseUri((String)r[7],Intent.URI_INTENT_SCHEME);}catch(Exception ignored){}
-            long pos=(Long)r[8],dur=(Long)r[9];if(dur>0&&pos>0)i.progress=Math.max(.03f,Math.min(1,pos/(float)dur));
-            String episode=r[4]!=null&&r[5]!=null?"S"+r[4]+" E"+r[5]:r[5]!=null?"Episode "+r[5]:"";
-            String state=dur>0&&pos>0?left(dur-pos):"";String app=host.app(pkg).label;
-            i.line=join(episode,state);if(i.line.isEmpty())i.line=app; // the app's icon says where it is from; its name only when there is nothing else
-            i.detail=join(join(episode,r[3]==null?"":(String)r[3]),state);
+        }catch(RuntimeException e){return none;}
+        Collections.sort(rows,(a,b)->a.weight!=b.weight?Integer.compare(b.weight,a.weight):Long.compare(a.id,b.id)); // heavier first, then the order the app listed them in
+        return build(rows,"ch:");
+    }
+    /** The in-progress entries of the system's Watch Next list, newest engagement first. That is the "continue" type, with a
+     *  position to resume from, not live and not finished. Next episodes, new releases, watchlist entries and live channels
+     *  (JioTV+ lists the one you tuned to) are suggestions or a place to tune, not something started, and are left out. */
+    private ArrayList<Item> watchNext(Context context,Set<String> off){
+        ArrayList<Row> rows=new ArrayList<>();
+        try(Cursor c=context.getContentResolver().query(WATCH_NEXT,columns("watch_next_type","last_engagement_time_utc_millis","live","browsable"),null,null,null)){
+            while(c!=null&&c.moveToNext()){
+                String pkg=c.getString(1);
+                if(pkg==null||c.isNull(11)||c.getInt(11)!=TYPE_CONTINUE||host.app(pkg)==null||off.contains(pkg))continue;
+                if(!c.isNull(13)&&c.getInt(13)==1||!c.isNull(14)&&c.getInt(14)==0)continue;   // live, or hidden by the user
+                Row r=read(c,pkg);
+                if(r.position<=0||r.duration>0&&r.position>=r.duration)continue;   // not begun, or finished and not yet removed by its app
+                r.recent=c.getLong(12);rows.add(r);
+            }
+        }catch(RuntimeException e){return new ArrayList<>();}
+        Collections.sort(rows,(a,b)->Long.compare(b.recent,a.recent));
+        return build(rows,"wn:");
+    }
+    /** Turns rows, in the order to show them, into cards' items. */
+    private ArrayList<Item> build(ArrayList<Row> rows,String keyPrefix){
+        ArrayList<Item> out=new ArrayList<>();
+        for(Row r:rows){
+            if(r.title==null)continue;
+            Item i=new Item();i.pkg=r.pkg;i.recent=r.recent;i.key=keyPrefix+r.id;i.title=r.title;i.art=r.art;
+            try{if(r.intent!=null)i.intent=Intent.parseUri(r.intent,Intent.URI_INTENT_SCHEME);}catch(Exception ignored){}
+            boolean started=r.duration>0&&r.position>0;if(started)i.progress=Math.max(.03f,Math.min(1,r.position/(float)r.duration));
+            String episode=r.season!=null&&r.episode!=null?"S"+r.season+" E"+r.episode:r.episode!=null?"Episode "+r.episode:"";
+            String state=started?left(r.duration-r.position):"";
+            i.line=join(episode,state);if(i.line.isEmpty())i.line=host.app(r.pkg).label; // the app's icon says where it is from; its name only when there is nothing else
+            i.detail=join(join(episode,r.episodeTitle==null?"":r.episodeTitle),state);
             out.add(i);
         }
         return out;
